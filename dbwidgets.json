@@ -1,0 +1,30 @@
+{
+  "database": {
+    "driver": "sqlite",
+    "filename": "test.db"
+  },
+  "sources": {
+    "city": {
+      "table": "city",
+      "order_by": "\"name\""
+    },
+    "district": {
+      "table": "district",
+      "master": "city",
+      "order_by": "\"name\"",
+      "lookups": [
+        {
+          "name": "il_adi",
+          "key_field": "city_id",
+          "source": "city",
+          "lookup_key_field": "id",
+          "result_field": "name"
+        }
+      ]
+    },
+    "report": {
+      "sql": "select d.id, d.name as ilce, c.name as il from district d join city c on c.id = d.city_id where c.id = :id order by d.name",
+      "master": "city"
+    }
+  }
+}
