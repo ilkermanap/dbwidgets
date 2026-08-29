@@ -4,8 +4,17 @@ use of this database object.
 
 """
 
-import psycopg2
 import sqlite3
+
+try:
+    import psycopg2
+except ImportError:  # postgresql support is optional
+    psycopg2 = None
+
+try:
+    import pymysql
+except ImportError:  # mysql and mariadb support is optional
+    pymysql = None
 import traceback as tb
 
 
@@ -22,7 +31,11 @@ class Column:
         Data type of the column
 
     default : Variable
-        Default value for the column, default is None
+        Default the database declares for the column, None when there is
+        none. Postgresql reports this as an SQL expression, for instance
+        ``nextval('city_id_seq'::regclass)``, so it describes the column but
+        must not be sent back as a value. Use :attr:`DataSet.defaults` to
+        prefill a new record.
 
     primary_key : Boolean
         True if the column is primary key
@@ -247,6 +260,8 @@ class DB:
         self.tables = {}
         self.connection = None
         self.filename = filename
+        self.placeholder = "?"
+        self.returning = False
 
     def report(self):
         """
@@ -257,14 +272,52 @@ class DB:
         for tb in self.tables.values():
             tb.tbprint()
 
-    def execute(self, query_string):
+    def execute(self, query_string, params=None):
         """
-        Execute a query given by query_string, using the cursor provided.
+        Execute a query given by query_string.
+
+        Errors are printed and None is returned. Use :meth:`select` when the
+        caller needs to know that the query failed.
 
         Parameters
         ----------
         query_string : str
             Query to execute
+
+        params : sequence, optional
+            Values bound to the placeholders in query_string
+
+        Returns
+        -------
+        List of records : list
+            List of records, None when the query failed
+
+        """
+
+        cur = self.connection.cursor()
+        try:
+            if params:
+                cur.execute(query_string, tuple(params))
+            else:
+                cur.execute(query_string)
+            return cur.fetchall()
+        except:
+            tb.print_exc()
+            print("Cannot execute ", query_string)
+            return None
+
+    def select(self, query_string, params=None):
+        """
+        Execute a select and return its rows. Unlike :meth:`execute` this
+        method lets database errors propagate to the caller.
+
+        Parameters
+        ----------
+        query_string : str
+            Query to execute
+
+        params : sequence, optional
+            Values bound to the placeholders in query_string
 
         Returns
         -------
@@ -272,15 +325,65 @@ class DB:
             List of records
 
         """
-
         cur = self.connection.cursor()
-        try:
+        if params:
+            cur.execute(query_string, tuple(params))
+        else:
             cur.execute(query_string)
-            return cur.fetchall()
-        except:
-            tb.print_exc()
-            print("Cannot execute ", query_string)
-            return None
+        return cur.fetchall()
+
+    def select_with_columns(self, query_string, params=None):
+        """
+        Execute a select and return both its column names and its rows.
+
+        Parameters
+        ----------
+        query_string : str
+            Query to execute
+
+        params : sequence, optional
+            Values bound to the placeholders in query_string
+
+        Returns
+        -------
+        (list, list) : tuple
+            Column names, and the list of records.
+
+        """
+        cur = self.connection.cursor()
+        if params:
+            cur.execute(query_string, tuple(params))
+        else:
+            cur.execute(query_string)
+        columns = [d[0] for d in cur.description] if cur.description else []
+        return columns, cur.fetchall()
+
+    def execute_dml(self, query_string, params=None):
+        """
+        Execute an insert, update or delete statement and commit it.
+
+        Parameters
+        ----------
+        query_string : str
+            Statement to execute
+
+        params : sequence, optional
+            Values bound to the placeholders in query_string
+
+        Returns
+        -------
+        Cursor : database cursor
+            The cursor the statement ran on, so that callers can read
+            lastrowid or rowcount from it.
+
+        """
+        cur = self.connection.cursor()
+        if params:
+            cur.execute(query_string, tuple(params))
+        else:
+            cur.execute(query_string)
+        self.connection.commit()
+        return cur
 
     def record(self, tablename, pkey_column, pkey_value):
         """
@@ -393,6 +496,8 @@ class DBPostgres(DB):
         # TODO: Add support for connecting through unix socket
         DB.__init__(self, host=host, port=port, dbname=dbname, filename=filename)
 
+        self.placeholder = "%s"
+        self.returning = True
         self.connection = None
         self.connected = False
         if (username is not None):
@@ -401,10 +506,19 @@ class DBPostgres(DB):
             self.extract()
 
     def connect(self, user, passwd):
+        if psycopg2 is None:
+            raise ImportError(
+                "psycopg2 is required for postgresql support, "
+                "install it with: pip install psycopg2-binary")
         conn_str = f"dbname='{self.dbname}' user='{user}' host='{self.host}' password='{passwd}' "
         try:
             self.connection = psycopg2.connect(conn_str)
             if self.connection is not None:
+                # Without this, psycopg2 opens a transaction on the first
+                # query and never closes it. The connection then sits "idle
+                # in transaction", holding locks that block any DDL against
+                # the tables it read.
+                self.connection.autocommit = True
                 self.connected = True
         except psycopg2.OperationalError:
             tb.print_exc()
@@ -420,14 +534,17 @@ class DBPostgres(DB):
         tablenames = self.execute("select table_name from information_schema.tables where table_schema='public'")
         columns = self.execute(
             "select table_name, column_name, data_type, column_default from information_schema.columns where table_schema='public'")
-        primary_keys = self.execute("""SELECT 
-                        c.column_name, c.table_name 
-                    FROM 
-                        information_schema.key_column_usage AS c 
-                    LEFT JOIN 
-                        information_schema.table_constraints AS t ON t.constraint_name = c.constraint_name 
-                    WHERE  
-                        t.constraint_type = 'PRIMARY KEY'""")
+        primary_keys = self.execute("""SELECT
+                        c.column_name, c.table_name
+                    FROM
+                        information_schema.key_column_usage AS c
+                    JOIN
+                        information_schema.table_constraints AS t
+                        ON t.constraint_name = c.constraint_name
+                        AND t.constraint_schema = c.constraint_schema
+                    WHERE
+                        t.constraint_type = 'PRIMARY KEY'
+                        AND t.table_schema = 'public'""")
         foreign_keys = self.execute("""SELECT
                     tc.table_name, kcu.column_name,
                     ccu.table_name AS foreign_table_name,
@@ -436,10 +553,12 @@ class DBPostgres(DB):
                     information_schema.table_constraints AS tc
                  JOIN 
                     information_schema.key_column_usage AS kcu ON tc.constraint_name = kcu.constraint_name
+                    AND tc.constraint_schema = kcu.constraint_schema
                  JOIN 
                     information_schema.constraint_column_usage AS ccu ON ccu.constraint_name = tc.constraint_name
                  WHERE 
-                    constraint_type = 'FOREIGN KEY';""")
+                    tc.constraint_type = 'FOREIGN KEY'
+                    AND tc.table_schema = 'public';""")
 
         for table in tablenames:
             t = Table(table[0])
@@ -449,10 +568,128 @@ class DBPostgres(DB):
             self.tables[table[0]] = t
 
         for pkey_column, tablename in primary_keys:
-            self.tables[tablename].columns[pkey_column].setPrimary()
+            table = self.tables.get(tablename)
+            if table is not None and pkey_column in table.columns:
+                table.columns[pkey_column].setPrimary()
 
         for tablename, column, fktablename, fkcolumn in foreign_keys:
-            self.tables[tablename].columns[column].addForeignKey(fktablename, fkcolumn)
+            table = self.tables.get(tablename)
+            if table is not None and column in table.columns:
+                table.columns[column].addForeignKey(fktablename, fkcolumn)
+
+
+class DBMySQL(DB):
+    """
+    This class represents the MySQL and MariaDB database class.
+
+    The two speak the same dialect for everything used here, so one class
+    serves both. :class:`DBMariaDB` is an alias for it.
+
+    Attributes
+    ----------
+    host : str
+        Host name of the server that database is running.
+
+    port : int
+        Port number for the database service. Default is 3306.
+
+    dbname : str
+        Name of the database.
+
+    tables : dict
+        Dictionary of tables in the database. Key value is table name.
+
+    connection : Connection handle
+        Connection handle to database.
+
+    """
+
+    def __init__(self, host=None, port=None, dbname=None, username=None,
+                 password=None, filename=None):
+        DB.__init__(self, host=host, port=port or 3306, dbname=dbname,
+                    filename=filename)
+
+        self.placeholder = "%s"
+        # MySQL has no RETURNING; the generated key comes from lastrowid
+        self.returning = False
+        self.connection = None
+        self.connected = False
+        if username is not None:
+            self.connect(username, password)
+        if self.connected:
+            self.extract()
+
+    def connect(self, user, passwd):
+        """
+        Connect to the server, and commit as we go.
+
+        Parameters
+        ----------
+        user : str
+            User name.
+
+        passwd : str
+            Password.
+
+        """
+        if pymysql is None:
+            raise ImportError(
+                "PyMySQL is required for mysql and mariadb support, "
+                "install it with: pip install PyMySQL")
+        try:
+            self.connection = pymysql.connect(
+                host=self.host or "localhost", port=int(self.port or 3306),
+                user=user, password=passwd or "", database=self.dbname,
+                autocommit=True, charset="utf8mb4")
+            self.connected = self.connection is not None
+        except Exception:
+            tb.print_exc()
+            self.connected = False
+
+    def extract(self):
+        """
+        Extracts table schema from the information_schema tables of the
+        current database.
+
+        Fills self.tables dictionary.
+
+        """
+        tablenames = self.execute(
+            "select table_name from information_schema.tables "
+            "where table_schema = database() and table_type = 'BASE TABLE'")
+        columns = self.execute(
+            "select table_name, column_name, data_type, column_default "
+            "from information_schema.columns where table_schema = database()")
+        primary_keys = self.execute(
+            "select column_name, table_name "
+            "from information_schema.key_column_usage "
+            "where table_schema = database() and constraint_name = 'PRIMARY'")
+        foreign_keys = self.execute(
+            "select table_name, column_name, referenced_table_name, "
+            "referenced_column_name from information_schema.key_column_usage "
+            "where table_schema = database() "
+            "and referenced_table_name is not null")
+
+        for table in tablenames or []:
+            t = Table(table[0])
+            for col in columns or []:
+                if col[0] == table[0]:
+                    t.addColumn(Column(col[1], col[2], default=col[3]))
+            self.tables[table[0]] = t
+
+        for pkey_column, tablename in primary_keys or []:
+            table = self.tables.get(tablename)
+            if table is not None and pkey_column in table.columns:
+                table.columns[pkey_column].setPrimary()
+
+        for tablename, column, fktablename, fkcolumn in foreign_keys or []:
+            table = self.tables.get(tablename)
+            if table is not None and column in table.columns:
+                table.columns[column].addForeignKey(fktablename, fkcolumn)
+
+
+#: MariaDB speaks the same dialect as MySQL for everything used here.
+DBMariaDB = DBMySQL
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ from dbwidgets import DBSQLite
 from dbwidgets.widgets import DBComboBox, DBTableWidget, DBNavigatorWidget
 import  sys
 
-from PySide2.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog
 
 
 from ui_testing import Ui_Dialog
@@ -30,7 +30,7 @@ class MainWindow(QDialog, Ui_Dialog):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     mainWin = MainWindow(app)
-    ret = app.exec_()
+    ret = app.exec()
     app.exit()
     sys.exit(ret)
 

@@ -1,11 +1,65 @@
-from PySide2.QtWidgets import QTableWidgetItem, QWidget
-from PySide2.QtWidgets import QVBoxLayout
-from PySide2.QtCore import Signal
-from PySide2.QtCore import (QCoreApplication, QMetaObject )
-from PySide2.QtWidgets import *
+"""
+The original dbwidgets API, kept for compatibility.
+
+These three classes have the same constructors, signals and methods they had
+before, so existing applications keep working. They are now thin shells over
+:mod:`dbwidgets.dataset`, which is where the state machine, the parameter
+binding and the master detail handling live.
+
+New code should use :mod:`dbwidgets.dbcontrols` instead: it follows Delphi's
+Data Controls palette and gives you editing, a navigator and a model backed
+grid.
+"""
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .dataset import DataSet, DataSource
+from .dbcontrols import DBEdit, DBNavigator, display_value
+
+
+def _check_master(db, tablename, mycolumn_name, otherwidget):
+    """Validate a master detail request and return the master's column name.
+
+    Raises
+    ------
+    Exception
+        When there is no foreign key on ``mycolumn_name``, when it points at
+        a different table than the master widget's, or when the referenced
+        column is missing from the master table.
+
+    """
+    mycolumn = db.tables[tablename].columns[mycolumn_name]
+    if mycolumn.foreign_key_table is None:
+        raise Exception(
+            f"Requested connection between {tablename} and "
+            f"{otherwidget.table} cannot be made, no foreign key for "
+            f"{mycolumn_name} defined.")
+    if mycolumn.foreign_key_table != otherwidget.table:
+        raise Exception(
+            f"Requested connection between {tablename} and "
+            f"{otherwidget.table} cannot be made, wrong table name")
+    if mycolumn.foreign_key_column not in \
+            otherwidget.db.tables[otherwidget.table].columns.keys():
+        raise Exception(
+            f"Foreign key column {mycolumn.foreign_key_column} not found in "
+            f"{otherwidget.table}")
+    return mycolumn.foreign_key_column
+
 
 class DBComboBox(QComboBox):
     """
+    A combo box filled from a table.
+
     Attributes
     ----------
     parent : QWidget
@@ -34,64 +88,95 @@ class DBComboBox(QComboBox):
     """
 
     signalMasterId = Signal(object)
-    def __init__(self, parent,  db, tablename, textcolumn, idcolumn, default_id = None):
+
+    def __init__(self, parent, db, tablename, textcolumn, idcolumn,
+                 default_id=None):
         super(DBComboBox, self).__init__(parent)
-        self.table = tablename
         self.db = db
+        self.table = tablename
         self.textcolumn = textcolumn
         self.idcolumn = idcolumn
-        self.mastercolumn = None                
-        self.dataquery = f"select {idcolumn}, {textcolumn} from {self.table}"
-        self.fill()
+        self.mastercolumn = None
+        self.dataquery = f"select {idcolumn}, {textcolumn} from {tablename}"
         self.selected_id = None
-        self.currentIndexChanged.connect(self.idxChanged)
 
+        self.dataset = DataSet(db, tablename)
+        self.datasource = DataSource(self.dataset)
+        self.dataset.layout_changed.connect(self.fill)
+        self.dataset.open()
+
+        self.currentIndexChanged.connect(self.idxChanged)
         if default_id is not None:
-            i = 0
-            found = False
-            while ((i <= self.count()) or (found == False)):
-                if self.itemData(i) == default_id:
-                    found = True
-                    self.setCurrentIndex(i)
-                i+=1
-                
-    def refill(self,obj):
+            self.setCurrentId(default_id)
+        else:
+            self.idxChanged()
+
+    def setCurrentId(self, value):
+        """
+        Select the item whose idcolumn equals ``value``.
+
+        Parameters
+        ----------
+        value : Variable
+            Value of the idcolumn to look for.
+
+        Returns
+        -------
+        bool
+            True when a matching item was found.
+
+        """
+        for index in range(self.count()):
+            if self.itemData(index) == value:
+                self.setCurrentIndex(index)
+                return True
+        return False
+
+    def refill(self, obj):
         """
         Reset the contents of the combobox filtering with obj, which send by another widget.
 
         :param obj: Emitted via another widget
 
         """
-        self.clear()
-        values = self.db.execute(self.dataquery + f" where {self.mastercolumn} = {obj} ")
-        for id, text in values:        
-            self.addItem(text, userData=id)
+        if self.mastercolumn is None:
+            return
+        placeholder = getattr(self.db, "placeholder", "?")
+        self.dataset.filter = f'"{self.mastercolumn}" = {placeholder}'
+        self.dataset.filter_params = (obj,)
+        self.dataset.refresh()
 
-            
     def idxChanged(self):
         """
         If another item  is selected, the id of that column emitted via self.signalMasterId.
 
         """
-        self.selected_id = self.itemData(self.currentIndex())
-        self.signalMasterId.emit(self.itemData(self.currentIndex()))
+        index = self.currentIndex()
+        self.selected_id = self.itemData(index)
+        if index >= 0:
+            self.dataset.go_to_row(index)
+        self.signalMasterId.emit(self.selected_id)
 
-                
     def fill(self):
         """
         Fills the combobox from table rows.
 
         """
-        self.clear()
-        values = self.db.execute(self.dataquery)
-        for id, text in values:        
-            self.addItem(text, userData=id)
-
+        blocked = self.blockSignals(True)
+        try:
+            self.clear()
+            for row in range(self.dataset.record_count):
+                self.addItem(
+                    str(self.dataset.value_at(row, self.textcolumn)),
+                    userData=self.dataset.value_at(row, self.idcolumn))
+        finally:
+            self.blockSignals(blocked)
+        self.idxChanged()
 
     def setMaster(self, otherwidget, mycolumn_name):
         """
         Sets the master widget. The items in the combobox will be filtered with the value
-        comes from the master widget's signalMasterId signal.
+        comes from the master widget.
 
         Raises exception if
 
@@ -103,112 +188,11 @@ class DBComboBox(QComboBox):
         :param mycolumn_name: Column name in the detail table.
 
         """
-
-        mycolumn = self.db.tables[self.table].columns[mycolumn_name]
-        # check if requested connection is valid
-        if ( mycolumn.foreign_key_table is None ):
-            raise Exception(f"Requested connection between {self.table.name} and {otherwidget.table.name} cannot be made, no foreign key for {mycolumn_name} defined.")
-        
-        elif ( mycolumn.foreign_key_table != otherwidget.table):
-            raise Exception(f"Requested connection between {self.table} and {otherwidget.table} cannot be made, wrong table name")
-
-        elif ( mycolumn.foreign_key_table == otherwidget.table): # check existence of foreign key column
-            if (mycolumn.foreign_key_column not in otherwidget.db.tables[otherwidget.table].columns.keys()):
-                raise Exception(f"Foreign key column {mycolumn.foreign_key_column} not found in {otherwidget.table}")
-            else: # everything looks ok, create the connection
-                otherwidget.signalMasterId.connect(self.refill)
-                self.mastercolumn = mycolumn_name
-                self.refill(otherwidget.selected_id)
-                
-class DBNavigatorWidget(QWidget):
-    """
-    DBNavigatorWidget will provide a compound widget to display/edit/delete
-    individual rows from tables.
-
-    """
-    def __init__(self, parent, db, tablename):
-        super(DBNavigatorWidget, self).__init__(parent)
-        self.db = db
-        self.tablename = tablename
-        self.setupUi(self)
-        self.show()
-
-    def setupUi(self, DBNavigatorWidget):
-        if DBNavigatorWidget.objectName():
-            DBNavigatorWidget.setObjectName(u"DBNavigatorWidget")
-
-        self.verticalLayout = QVBoxLayout(DBNavigatorWidget)
-        self.verticalLayout.setObjectName(u"verticalLayout")
-        self.dbeditWidget = QWidget(DBNavigatorWidget)
-        self.dbeditWidget.setObjectName(u"dbeditWidget")
-        sizePolicy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        sizePolicy.setHorizontalStretch(0)
-        sizePolicy.setVerticalStretch(0)
-        sizePolicy.setHeightForWidth(self.dbeditWidget.sizePolicy().hasHeightForWidth())
-        self.dbeditWidget.setSizePolicy(sizePolicy)
-        self.verticalLayout.addWidget(self.dbeditWidget)
-        self.horizontalLayout = QHBoxLayout()
-        self.horizontalLayout.setObjectName(u"horizontalLayout")
-        self.horizontalLayout.setSizeConstraint(QLayout.SetMinimumSize)
-        self.btnDBNavFirst = QPushButton(DBNavigatorWidget)
-        self.btnDBNavFirst.setObjectName(u"btnDBNavFirst")
-        self.horizontalLayout.addWidget(self.btnDBNavFirst)
-        self.btnDBNavPrev = QPushButton(DBNavigatorWidget)
-        self.btnDBNavPrev.setObjectName(u"btnDBNavPrev")
-        self.horizontalLayout.addWidget(self.btnDBNavPrev)
-        self.btnDBNavNext = QPushButton(DBNavigatorWidget)
-        self.btnDBNavNext.setObjectName(u"btnDBNavNext")
-        self.horizontalLayout.addWidget(self.btnDBNavNext)
-        self.btnDBNavLast = QPushButton(DBNavigatorWidget)
-        self.btnDBNavLast.setObjectName(u"btnDBNavLast")
-        self.horizontalLayout.addWidget(self.btnDBNavLast)
-        self.btnDBNavAdd = QPushButton(DBNavigatorWidget)
-        self.btnDBNavAdd.setObjectName(u"btnDBNavAdd")
-        self.horizontalLayout.addWidget(self.btnDBNavAdd)
-        self.btnDBNavDelete = QPushButton(DBNavigatorWidget)
-        self.btnDBNavDelete.setObjectName(u"btnDBNavDelete")
-        self.horizontalLayout.addWidget(self.btnDBNavDelete)
-        self.btnDBNavAccept = QPushButton(DBNavigatorWidget)
-        self.btnDBNavAccept.setObjectName(u"btnDBNavAccept")
-        self.horizontalLayout.addWidget(self.btnDBNavAccept)
-        self.verticalLayout.addLayout(self.horizontalLayout)
-        self.retranslateUi(DBNavigatorWidget)
-        self.btnDBNavFirst.clicked.connect(DBNavigatorWidget.DBNavFirst)
-        QMetaObject.connectSlotsByName(DBNavigatorWidget)
-    # setupUi
-
-    def retranslateUi(self, DBNavigatorWidget):
-        DBNavigatorWidget.setWindowTitle(QCoreApplication.translate("DBNavigatorWidget", u"Form", None))
-        self.btnDBNavFirst.setText(QCoreApplication.translate("DBNavigatorWidget", u"<<", None))
-        self.btnDBNavPrev.setText(QCoreApplication.translate("DBNavigatorWidget", u"<", None))
-        self.btnDBNavNext.setText(QCoreApplication.translate("DBNavigatorWidget", u">", None))
-        self.btnDBNavLast.setText(QCoreApplication.translate("DBNavigatorWidget", u">>", None))
-        self.btnDBNavAdd.setText(QCoreApplication.translate("DBNavigatorWidget", u"+", None))
-        self.btnDBNavDelete.setText(QCoreApplication.translate("DBNavigatorWidget", u"-", None))
-        self.btnDBNavAccept.setText(QCoreApplication.translate("DBNavigatorWidget", u"Ok", None))
-    # retranslateUi
-
-    def DBNavFirst(self):
-        pass
-
-    def DBNavPrev(self):
-        pass
-
-    def DBNavLast(self):
-        pass
-
-    def DBNavNext(self):
-        pass
-
-    def DBNavNew(self):
-        pass
-
-    def DBNavDelete(self):
-        pass
-
-    def DBNavAccept(self):
-        pass
-
+        master_column = _check_master(self.db, self.table, mycolumn_name,
+                                      otherwidget)
+        self.mastercolumn = mycolumn_name
+        self.dataset.set_master_source(otherwidget.datasource,
+                                       [master_column], [mycolumn_name])
 
 
 class DBTableWidget(QTableWidget):
@@ -234,38 +218,77 @@ class DBTableWidget(QTableWidget):
         The selected row's primary key value
 
     """
+
     signalCellChange = Signal(object)
     signalMasterId = Signal(object)
     signalRowChanged = Signal(object)
 
-    def __init__(self, parent,  db, tablename, default_id = None, ):
-        super(DBTableWidget,self).__init__(parent)
-        sizePolicy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setSizePolicy(sizePolicy)
+    def __init__(self, parent, db, tablename, default_id=None):
+        super(DBTableWidget, self).__init__(parent)
+        self.setSizePolicy(QSizePolicy(QSizePolicy.Expanding,
+                                       QSizePolicy.Expanding))
+        self.db = db
+        self.table = tablename
+        self.dataquery = f"select  * from {tablename}"
+        self.mastercolumn = None
         self.current_row = None
         self.selected_id = None
-        self.db = db
-        self.setFixedWidth(parent.width())
-        self.table = tablename
-        self.dataquery = f"select  * from {self.table}"
-        self.clear()
         self.current_id = None
 
-        records = self.db.execute(self.dataquery)
-        self.setRowCount(len(records))
-        self.setColumnCount(len(self.db.tables[self.table].columns.keys()))
+        if parent is not None and parent.layout() is None:
+            layout = QVBoxLayout(parent)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self)
 
-        self.setHorizontalHeaderLabels( self.db.tables[self.table].columns.keys())
-        i=0
-        for record in records:
-            j=0
-            for k in record:
-                self.setItem(i, j,QTableWidgetItem( str(k)))                              
-                j+=1
-            i+=1
+        self.dataset = DataSet(db, tablename)
+        self.datasource = DataSource(self.dataset)
+        self.dataset.layout_changed.connect(self.fill)
+        self.dataset.open()
+
         self.cellClicked.connect(self.check_row)
-        self.selected_id = int(self.itemAt(0,0).text())
-        self.current_row = 0
+        if default_id is not None:
+            self.dataset.locate(self._key_column(), default_id)
+            self._sync_selection()
+
+    def _key_column(self):
+        """Name of the column holding the row identifier."""
+        if self.dataset.key_fields:
+            return self.dataset.key_fields[0]
+        return self.dataset.field_names[0]
+
+    def fill(self):
+        """
+        Load the rows of the dataset into the widget.
+
+        """
+        blocked = self.blockSignals(True)
+        try:
+            self.clear()
+            fields = self.dataset.field_names
+            self.setColumnCount(len(fields))
+            self.setRowCount(self.dataset.record_count)
+            self.setHorizontalHeaderLabels(fields)
+            for row in range(self.dataset.record_count):
+                for column, name in enumerate(fields):
+                    self.setItem(row, column, QTableWidgetItem(
+                        display_value(self.dataset.value_at(row, name))))
+        finally:
+            self.blockSignals(blocked)
+        self._sync_selection()
+
+    def _sync_selection(self):
+        """Point the widget and the legacy attributes at the current record."""
+        if self.dataset.is_empty:
+            self.current_row = None
+            self.selected_id = None
+            self.current_id = None
+            return
+        row = self.dataset.rec_no - 1
+        self.selectRow(row)
+        self.current_row = row
+        self.selected_id = self.dataset.field_value(self._key_column())
+        self.current_id = self.selected_id
+        self.signalRowChanged.emit(self.selected_id)
 
     def check_row(self, x, y):
         """
@@ -275,13 +298,16 @@ class DBTableWidget(QTableWidget):
         This method is invoked via cellClicked signal. It is not expected to call it from application.
 
         """
-        if x != self.current_row:
-            self.signalRowChanged.emit(int(self.item(x,0).text()))
-            self.selected_id = int(self.item(x,0).text())
-            self.current_row = int(self.item(x,0).text())
+        if x == self.current_row:
+            return
+        self.dataset.go_to_row(x)
+        self.current_row = x
+        self.selected_id = self.dataset.field_value(self._key_column())
+        self.current_id = self.selected_id
+        self.signalRowChanged.emit(self.selected_id)
+        self.signalMasterId.emit(self.selected_id)
 
-
-    def refill(self,obj):
+    def refill(self, obj):
         """
         If a master widget is defined for this widget, change the contents of the DBTableWidget using
         the foreign key from master widget.
@@ -293,27 +319,18 @@ class DBTableWidget(QTableWidget):
             Foreign key value emitted from master widget.
 
         """
-        self.clear()
-        records = self.db.execute(self.dataquery + f" where {self.mastercolumn} = {obj} ")
-        self.setRowCount(len(records))
+        if self.mastercolumn is None:
+            return
+        placeholder = getattr(self.db, "placeholder", "?")
+        self.dataset.filter = f'"{self.mastercolumn}" = {placeholder}'
+        self.dataset.filter_params = (obj,)
+        self.dataset.refresh()
 
-        i=0
-        for record in records:
-            j=0
-            for k in record:
-                self.setItem(i, j,QTableWidgetItem( str(k)))                              
-                j+=1
-            i+=1
-                
-    def cellChanged(self):
-        print(self.currentRow(), self.currentColumn(), self.currentItem().text())
-        pass                
-
-    
-    def setMaster(self, otherwidget, mycolumn_name, other_table_column_to_display=None):
+    def setMaster(self, otherwidget, mycolumn_name,
+                  other_table_column_to_display=None):
         """
         Sets the master widget. The values in the table widget will be filtered with the value
-        comes from the master widget's signalMasterId signal.
+        comes from the master widget.
 
         Raises exception if
 
@@ -331,24 +348,140 @@ class DBTableWidget(QTableWidget):
             Column name in the detail table.
 
         """
+        master_column = _check_master(self.db, self.table, mycolumn_name,
+                                      otherwidget)
+        self.mastercolumn = mycolumn_name
+        self.dataset.set_master_source(otherwidget.datasource,
+                                       [master_column], [mycolumn_name])
 
-        mycolumn = self.db.tables[self.table].columns[mycolumn_name]
-        # check if requested connection is valid
-        if ( mycolumn.foreign_key_table is None ):
-            raise Exception(f"Requested connection between {self.table.name} and {otherwidget.table.name} cannot be made, no foreign key for {mycolumn_name} defined.")
-        
-        elif ( mycolumn.foreign_key_table != otherwidget.table):
-            raise Exception(f"Requested connection between {self.table} and {otherwidget.table} cannot be made, wrong table name")
 
-        elif ( mycolumn.foreign_key_table == otherwidget.table): # check existence of foreign key column
-            if (mycolumn.foreign_key_column not in otherwidget.db.tables[otherwidget.table].columns.keys()):
-                raise Exception(f"Foreign key column {mycolumn.foreign_key_column} not found in {otherwidget.table}")
-            else: # everything looks ok, create the connection
-                tp = type(otherwidget)
-                
-                if  tp  is DBComboBox:
-                    otherwidget.signalMasterId.connect(self.refill)
-                if tp is DBTableWidget:                    
-                    otherwidget.signalRowChanged.connect(self.refill)
-                self.mastercolumn = mycolumn_name
-                self.refill(otherwidget.selected_id)
+class DBNavigatorWidget(QWidget):
+    """
+    DBNavigatorWidget will provide a compound widget to display/edit/delete
+    individual rows from tables.
+
+    One editor is created for every column of the table, and the button row
+    at the bottom walks and edits the records.
+
+    Attributes
+    ----------
+    db : DB object
+        Database to connect to.
+
+    tablename : str
+        Name of the table to walk.
+
+    editors : dict
+        The :class:`~dbwidgets.dbcontrols.DBEdit` controls, column name as key.
+
+    """
+
+    signalMasterId = Signal(object)
+    signalRowChanged = Signal(object)
+
+    def __init__(self, parent, db, tablename):
+        super(DBNavigatorWidget, self).__init__(parent)
+        self.db = db
+        self.tablename = tablename
+        self.table = tablename
+        self.mastercolumn = None
+        self.selected_id = None
+
+        self.dataset = DataSet(db, tablename)
+        self.datasource = DataSource(self.dataset)
+        self.dataset.open()
+
+        self.setupUi(self)
+
+        if parent is not None and parent.layout() is None:
+            layout = QVBoxLayout(parent)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self)
+
+        self.dataset.after_scroll.connect(self._record_changed)
+        self.dataset.layout_changed.connect(self._record_changed)
+        self._record_changed()
+        self.show()
+
+    def setupUi(self, DBNavigatorWidget):
+        DBNavigatorWidget.setObjectName(u"DBNavigatorWidget")
+        self.verticalLayout = QVBoxLayout(DBNavigatorWidget)
+        self.verticalLayout.setObjectName(u"verticalLayout")
+
+        self.dbeditWidget = QWidget(DBNavigatorWidget)
+        self.dbeditWidget.setObjectName(u"dbeditWidget")
+        self.dbeditWidget.setSizePolicy(
+            QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding))
+        form = QFormLayout(self.dbeditWidget)
+        self.editors = {}
+        for name in self.dataset.field_names:
+            editor = DBEdit(self.dbeditWidget, self.datasource, name)
+            editor.read_only = name in self.dataset.key_fields
+            form.addRow(QLabel(name, self.dbeditWidget), editor)
+            self.editors[name] = editor
+        self.verticalLayout.addWidget(self.dbeditWidget)
+
+        self.navigator = DBNavigator(DBNavigatorWidget, self.datasource)
+        self.verticalLayout.addWidget(self.navigator)
+        self.btnDBNavFirst = self.navigator.buttons["first"]
+        self.btnDBNavPrev = self.navigator.buttons["prior"]
+        self.btnDBNavNext = self.navigator.buttons["next"]
+        self.btnDBNavLast = self.navigator.buttons["last"]
+        self.btnDBNavAdd = self.navigator.buttons["insert"]
+        self.btnDBNavDelete = self.navigator.buttons["delete"]
+        self.btnDBNavAccept = self.navigator.buttons["post"]
+    # setupUi
+
+    def _record_changed(self):
+        key = self.dataset.current_key()
+        self.selected_id = key[0] if key else None
+        self.signalRowChanged.emit(self.selected_id)
+        self.signalMasterId.emit(self.selected_id)
+
+    def DBNavFirst(self):
+        """Move to the first record."""
+        self.dataset.first()
+
+    def DBNavPrev(self):
+        """Move to the previous record."""
+        self.dataset.prior()
+
+    def DBNavLast(self):
+        """Move to the last record."""
+        self.dataset.last()
+
+    def DBNavNext(self):
+        """Move to the next record."""
+        self.dataset.next()
+
+    def DBNavNew(self):
+        """Start a new record."""
+        self.dataset.insert()
+
+    def DBNavDelete(self):
+        """Delete the current record."""
+        self.dataset.delete()
+
+    def DBNavAccept(self):
+        """Write the pending changes to the database."""
+        self.dataset.post()
+
+    def setMaster(self, otherwidget, mycolumn_name):
+        """
+        Sets the master widget, the records walked here are limited to the
+        ones belonging to the master's current record.
+
+        Parameters
+        ----------
+        otherwidget : One of the DBWidgets
+            Master widget that holds the master table.
+
+        mycolumn_name : str
+            Column name in the detail table.
+
+        """
+        master_column = _check_master(self.db, self.tablename, mycolumn_name,
+                                      otherwidget)
+        self.mastercolumn = mycolumn_name
+        self.dataset.set_master_source(otherwidget.datasource,
+                                       [master_column], [mycolumn_name])
