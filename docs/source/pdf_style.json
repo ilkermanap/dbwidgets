@@ -1,0 +1,7 @@
+{
+  "styles": [
+    ["code", { "fontSize": 7.2, "leading": 8.6 }],
+    ["literal", { "fontSize": 7.2 }],
+    ["literal-block", { "fontSize": 7.2, "leading": 8.6 }]
+  ]
+}
