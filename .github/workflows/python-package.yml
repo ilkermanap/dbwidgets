@@ -54,9 +54,9 @@ jobs:
         python -m pip install --upgrade pip
         python -m pip install flake8 pytest
         python -m pip install .
-        # embedded postgresql, so the postgresql path is covered too;
-        # tests/test_postgres.py skips itself when these are missing
-        python -m pip install pgserver psycopg2-binary
+        # the optional drivers, so their paths are covered too. The tests
+        # that need them skip themselves when they are missing.
+        python -m pip install pgserver psycopg2-binary PyMySQL
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names

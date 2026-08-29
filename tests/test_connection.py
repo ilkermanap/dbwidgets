@@ -8,6 +8,12 @@ from PySide6.QtCore import Qt
 
 import dbwidgets
 from dbwidgets import DBMariaDB, DBMySQL
+
+try:
+    import pymysql                                   # noqa: F401
+    HAVE_PYMYSQL = True
+except ImportError:
+    HAVE_PYMYSQL = False
 from dbwidgets.connection import (
     ConnectionDialog,
     ConnectionPage,
@@ -39,8 +45,13 @@ def test_mysql_says_what_is_missing(monkeypatch):
         db.connect("root", "")
 
 
+@pytest.mark.skipif(not HAVE_PYMYSQL, reason="PyMySQL is not installed")
 def test_a_bad_login_is_reported_not_raised():
-    """Connecting to a server that is not there must not blow up."""
+    """Connecting to a server that is not there must not blow up.
+
+    A missing driver is a different thing and is raised, not reported, so
+    this needs the driver actually installed.
+    """
     db = DBMySQL(host="127.0.0.1", port=1, dbname="nope", username="nobody",
                  password="")
     assert db.connected is False
