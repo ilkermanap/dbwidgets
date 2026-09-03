@@ -18,6 +18,10 @@ setuptools.setup ( name = 'dbwidgets',
                    long_description = long_description,
                    long_description_content_type="text/markdown",
                    url="https://github.com/ilkermanap/dbwidgets",
+                   # PyPI rejects the old License :: classifiers, PEP 639
+                   # replaced them with an SPDX expression
+                   license="LGPL-3.0-or-later",
+                   license_files=["LICENSE"],
                    packages=setuptools.find_packages(exclude=['tests',
                                                              'tests.*']),
                    python_requires='>=3.9',
@@ -34,7 +38,6 @@ setuptools.setup ( name = 'dbwidgets',
                    },
                    classifiers=[
                            "Programming Language :: Python :: 3",
-                           "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3)",
                            "Operating System :: OS Independent",
                            "Programming Language :: Python :: 3.9",
                            "Programming Language :: Python :: 3.10",
