@@ -1,18 +1,26 @@
+import re
+
 import setuptools
 
+# The README points at files in the repository. Those links resolve on
+# GitHub but not on the project page, so make them absolute for the package.
+RAW = "https://raw.githubusercontent.com/ilkermanap/dbwidgets/master/"
 
-with open("README.md", "r") as fh:
-        long_description = fh.read()
+with open("README.md", "r", encoding="utf-8") as fh:
+        long_description = re.sub(r"(!\[[^\]]*\]\()(?!https?://)",
+                                  r"\1" + RAW, fh.read())
 
 setuptools.setup ( name = 'dbwidgets',
-                   version = '0.0.1',
+                   version = '0.1.0',
                    description = 'Database aware widgets for PySide6',
                    author = 'Ilker Manap',
                    author_email='ilkermanap@gmail.com',
                    long_description = long_description,
                    long_description_content_type="text/markdown",
                    url="https://github.com/ilkermanap/dbwidgets",
-                   packages=setuptools.find_packages(),
+                   packages=setuptools.find_packages(exclude=['tests',
+                                                             'tests.*']),
+                   python_requires='>=3.9',
                    install_requires=[
                            'PySide6',
                    ],
@@ -28,6 +36,14 @@ setuptools.setup ( name = 'dbwidgets',
                            "Programming Language :: Python :: 3",
                            "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3)",
                            "Operating System :: OS Independent",
+                           "Programming Language :: Python :: 3.9",
+                           "Programming Language :: Python :: 3.10",
+                           "Programming Language :: Python :: 3.11",
+                           "Environment :: X11 Applications :: Qt",
+                           "Topic :: Database :: Front-Ends",
+                           "Topic :: Software Development :: "
+                           "User Interfaces",
+                           "Development Status :: 4 - Beta",
                    ],
                    
 )
